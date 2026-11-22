@@ -30,7 +30,17 @@ const SEED: Record<string, unknown> = {
     },
   },
   now: { shape: 'now-1', value: NOW },
-  colab: { shape: 'colab-1', value: { balance: 812.5, ratePerHour: 9, active: 1, checkedAt: NOW, error: null } },
+  colab: {
+    shape: 'colab-2',
+    value: {
+      checkedAt: NOW,
+      error: null,
+      accounts: [
+        { label: '号 1', home: '/root', isMain: true, balance: 812.5, ratePerHour: 9, active: 1, error: null },
+        { label: '号 2', home: '/root/colab-acct2', isMain: false, balance: 300, ratePerHour: 0, active: 0, error: null },
+      ],
+    },
+  },
   storage: {
     shape: 'storage-2',
     value: {
@@ -74,6 +84,10 @@ test('both columns draw, with a running VM and a billed Colab runtime', async ($
     expect((await ui.find({ type: 'Text', text: /example-image/ }))?.text).toContain('48 GiB')
     expect((await ui.find({ type: 'Text', text: /812\.5 CU/ }))?.text).toBeTruthy()
     expect((await ui.find({ type: 'Text', text: /1 个运行时在计费/ }))?.text).toBeTruthy()
+    // Two accounts: each named, both balances, and the total in the heading.
+    expect((await ui.find({ type: 'Text', text: /^号 2$/ }))?.text).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /300\.0 CU/ }))?.text).toBeTruthy()
+    expect((await ui.find({ type: 'Text', text: /2 个号 · 合计 1112\.5 CU/ }))?.text).toBeTruthy()
     await ui.unmount()
   }
 })

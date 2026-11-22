@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Colab, Credit, Snapshot, Storage, StorageItem, Vm } from '../types'
+import type { Colab, ColabAccount, Credit, Snapshot, Storage, StorageItem, Vm } from '../types'
 
 const PANE = 'gcp-billing'
 const POLL_MS = 60_000
@@ -9,7 +9,7 @@ const WARN_HOURS = 1
 
 const snapshot = atom({ plugin: 'gcp-billing', key: 'snapshot' } as const, null, { shape: 'snap-1' })
 const nowAtom = atom({ plugin: 'gcp-billing', key: 'now' } as const, 0, { shape: 'now-1' })
-const colabAtom = atom({ plugin: 'gcp-billing', key: 'colab' } as const, null, { shape: 'colab-1' })
+const colabAtom = atom({ plugin: 'gcp-billing', key: 'colab' } as const, null, { shape: 'colab-2' })
 const storageAtom = atom({ plugin: 'gcp-billing', key: 'storage' } as const, null, { shape: 'storage-2' })
 
 // 机器本身的每小时单价（USD，不含磁盘和下行流量）。
@@ -97,36 +97,71 @@ const COLAB_POLL_MS = 5 * 60_000
 // Pro+ 49.99 USD / 600 CU。
 const USD_PER_CU = 49.99 / 600
 
+// 多个号：CLI 把登录存在主目录里（~/.local/share/python_keyring），一个主目录只能登一个号。
+// WSL 的 $HOME 是号 1；$HOME/colab-acct2、colab-acct3… 各放一个号，
+// 登录方法：HOME=$HOME/colab-acct2 colab usage。目录里放一个 .colab-label 文件可改显示名。
+// 一次 WSL 调用依次查完所有号。脚本里不用双引号，免得 Windows 转参数时出错（路径没有空格）。
+const COLAB_SCRIPT =
+  'for h in $HOME $HOME/colab-acct*/; do [ -d $h ] || continue; h=${h%/}; echo @@ACCOUNT $h; ' +
+  '[ -f $h/.colab-label ] && echo @@LABEL $(head -n1 $h/.colab-label | cut -c1-40); ' +
+  `HOME=$h ${COLAB_CLI} usage </dev/null 2>&1; done`
+
+type AccountReading = Omit<ColabAccount, 'label' | 'home' | 'isMain'>
+
+function parseUsage(out: string, loginHint: string): AccountReading {
+  const empty = { balance: null, ratePerHour: null, active: null }
+  if (/accounts\.google\.com|authorization code|invalid_grant/i.test(out)) {
+    return { ...empty, error: `登录已失效：在 WSL 里运行 ${loginHint} 重新登录` }
+  }
+  const num = (re: RegExp) => {
+    const m = re.exec(out)
+    return m?.[1] !== undefined ? Number(m[1]) : null
+  }
+  const balance = num(/balance:\s*([\d.]+)/i)
+  if (balance === null) {
+    const line = out.trim().split('\n').pop() ?? ''
+    return { ...empty, error: line ? line.slice(0, 160) : 'colab usage 没有输出' }
+  }
+  return {
+    balance,
+    ratePerHour: num(/rate:\s*([\d.]+)/i),
+    active: num(/assignments:\s*(\d+)/i),
+    error: null,
+  }
+}
+
+// 输出按 "@@ACCOUNT <主目录>" 分段；第一段是 $HOME（号 1）。
+function parseAccounts(out: string): ColabAccount[] {
+  return out
+    .split(/^@@ACCOUNT /m)
+    .slice(1)
+    .map((block, i) => {
+      const [home = '', ...rest] = block.split('\n')
+      const isMain = i === 0
+      let body = rest.join('\n')
+      let label = isMain ? '号 1' : `号 ${/colab-acct(\w+)$/.exec(home.trim())?.[1] ?? i + 1}`
+      const named = /^@@LABEL (.+)$/m.exec(body)
+      if (named?.[1] !== undefined && named[1].trim() !== '') {
+        label = named[1].trim()
+        body = body.replace(named[0], '')
+      }
+      const loginHint = isMain ? 'colab usage' : `HOME=${home.trim()} colab usage`
+      return { label, home: home.trim(), isMain, ...parseUsage(body, loginHint) }
+    })
+}
+
 async function pollColab($: EngineInterface): Promise<Colab> {
   const checkedAt = await $.clock.now()
-  const empty = { balance: null, ratePerHour: null, active: null, checkedAt }
   try {
-    const res = await $.process.run(
-      ['wsl.exe', '-e', 'bash', '-lc', `${COLAB_CLI} usage </dev/null 2>&1`],
-      { timeoutMs: 60_000 },
-    )
-    const out = res.stdout
-    if (/accounts\.google\.com|authorization code|invalid_grant/i.test(out)) {
-      return { ...empty, error: 'Colab 登录已失效：在 WSL 里运行 colab usage 重新登录' }
+    const res = await $.process.run(['wsl.exe', '-e', 'bash', '-lc', COLAB_SCRIPT], { timeoutMs: 120_000 })
+    const accounts = parseAccounts(res.stdout)
+    if (accounts.length === 0) {
+      const line = (res.stdout + res.stderr).trim().split('\n').pop() ?? ''
+      return { accounts, checkedAt, error: line ? line.slice(0, 160) : 'WSL 没有输出' }
     }
-    const num = (re: RegExp) => {
-      const m = re.exec(out)
-      return m?.[1] !== undefined ? Number(m[1]) : null
-    }
-    const balance = num(/balance:\s*([\d.]+)/i)
-    if (balance === null) {
-      const line = out.trim().split('\n').pop() ?? ''
-      return { ...empty, error: line ? line.slice(0, 160) : 'colab usage 没有输出' }
-    }
-    return {
-      balance,
-      ratePerHour: num(/rate:\s*([\d.]+)/i),
-      active: num(/assignments:\s*(\d+)/i),
-      checkedAt,
-      error: null,
-    }
+    return { accounts, checkedAt, error: null }
   } catch (err) {
-    return { ...empty, error: String(err).slice(0, 160) }
+    return { accounts: [], checkedAt, error: String(err).slice(0, 160) }
   }
 }
 
@@ -447,8 +482,11 @@ async function refreshStatus($: EngineInterface): Promise<void> {
     parts.push(`GCP ${running.length} 台运行中 ≈${usd(total)}`)
   }
   const c = await read($, colabAtom)
-  if (c !== null && (c.active ?? 0) > 0) {
-    parts.push(`Colab ${c.active} 个运行时 ${c.ratePerHour ?? '?'} CU/时`)
+  const billing = (c?.accounts ?? []).filter(a => (a.active ?? 0) > 0)
+  if (billing.length > 0) {
+    const n = billing.reduce((s, a) => s + (a.active ?? 0), 0)
+    const r = billing.reduce((s, a) => s + (a.ratePerHour ?? 0), 0)
+    parts.push(`Colab ${n} 个运行时 ${+r.toFixed(2)} CU/时`)
   }
   $.ui.status(parts.length > 0 ? parts.join(' · ') : undefined)
 }
@@ -562,8 +600,10 @@ export const register: Register = on => {
     const idleDisk = others.reduce((s, v) => s + v.diskGb, 0)
     const ago = Math.round((now - snap.checkedAt) / 1000)
     const colab = await read($, colabAtom)
-    const colabActive = (colab?.active ?? 0) > 0
-    const colabRate = colab?.ratePerHour ?? 0
+    const colabAccounts = colab?.accounts ?? []
+    const isMulti = colabAccounts.length > 1
+    const colabTotal = colabAccounts.reduce((s, a) => s + (a.balance ?? 0), 0)
+    const anyBilling = colabAccounts.some(a => (a.active ?? 0) > 0)
     const colabAgo = colab === null ? 0 : Math.round((now - colab.checkedAt) / 60_000)
     const storage = await read($, storageAtom)
     const storageMonthly = (storage?.items ?? []).reduce((s, i) => s + i.usdPerMonth, 0)
@@ -594,8 +634,10 @@ export const register: Register = on => {
       2 + running.length * 3 + (others.length > 0 ? 2 : 0) +
       // 存储：标题 + 合计 + 每项一行（长名字会折行）
       2 + (storage?.items ?? []).reduce((n, i) => n + lines(`${KIND_LABEL[i.kind]} ${i.name} · 00 GiB · $0.00`), 0) +
-      // Colab：标题 + 大数字 + 约值 + 状态（计费时多两行）
-      5 + (colabActive ? 2 : 0) +
+      // Colab：标题 + 每个号（多号时加名字一行）大数字 + 约值 + 状态（计费时多一行），计费时末尾提示一行
+      2 +
+      colabAccounts.reduce((n, a) => n + 3 + (isMulti ? 1 : 0) + ((a.active ?? 0) > 0 ? 1 : 0), 0) +
+      (colabAccounts.length === 0 ? 1 : 0) + (anyBilling ? 1 : 0) +
       // 刷新行 + 区块之间的空隙
       2 + 8
     const isSplit = roomRows > 0 && roomRows < singleRows
@@ -713,10 +755,48 @@ export const register: Register = on => {
       </Box>
     )
 
+    const accountBlock = (a: ColabAccount) => {
+      const r = a.ratePerHour ?? 0
+      const isBilling = (a.active ?? 0) > 0
+      return (
+        <Box flexDirection="column" key={a.home}>
+          {isMulti && (
+            <Text size="footnote" weight="semibold">
+              {a.label}
+            </Text>
+          )}
+          {a.error !== null ? (
+            <Text size="footnote" color="error">
+              {a.error}
+            </Text>
+          ) : (
+            <Box flexDirection="column">
+              <Text size={isMulti ? 'heading' : 'title'} weight="semibold" tabular>
+                {(a.balance ?? 0).toFixed(1)} CU
+              </Text>
+              <Text size="footnote" dimColor tabular>
+                约值 {usd((a.balance ?? 0) * USD_PER_CU)}（Pro+ 单价）
+              </Text>
+              {isBilling ? (
+                <Text size="footnote" color="warning" tabular>
+                  {a.active} 个运行时在计费 · {r} CU/时 · 约 {usd(r * USD_PER_CU)}/时
+                  {r > 0 ? ` · 约 ${Math.floor((a.balance ?? 0) / r)} 小时用完` : ''}
+                </Text>
+              ) : (
+                <Text size="footnote" dimColor>
+                  没有运行时在计费
+                </Text>
+              )}
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
     const colabColumn = (
       <Box flexDirection="column" gap={2} width={isSplit ? '42%' : '100%'} flexShrink={1}>
-        <Box flexDirection="column">
-          {section('Colab Pro+')}
+        <Box flexDirection="column" gap={1}>
+          {section(isMulti ? `Colab Pro+ · ${colabAccounts.length} 个号 · 合计 ${colabTotal.toFixed(1)} CU` : 'Colab Pro+')}
           {colab === null ? (
             <Text size="footnote" dimColor>
               正在查询 colab usage…
@@ -726,32 +806,12 @@ export const register: Register = on => {
               {colab.error}
             </Text>
           ) : (
-            <Box flexDirection="column">
-              <Text size="title" weight="semibold" tabular>
-                {(colab.balance ?? 0).toFixed(1)} CU
-              </Text>
-              <Text size="footnote" dimColor tabular>
-                约值 {usd((colab.balance ?? 0) * USD_PER_CU)}（Pro+ 单价）
-              </Text>
-              {colabActive ? (
-                <Box flexDirection="column">
-                  <Text size="footnote" color="warning" tabular>
-                    {colab.active} 个运行时在计费 · {colabRate} CU/时
-                  </Text>
-                  <Text size="footnote" dimColor tabular>
-                    约 {usd(colabRate * USD_PER_CU)}/时
-                    {colabRate > 0 ? ` · 约 ${Math.floor((colab.balance ?? 0) / colabRate)} 小时用完` : ''}
-                  </Text>
-                  <Text size="footnote" dimColor>
-                    用完 colab stop，再 colab sessions 确认
-                  </Text>
-                </Box>
-              ) : (
-                <Text size="footnote" dimColor>
-                  没有运行时在计费
-                </Text>
-              )}
-            </Box>
+            colabAccounts.map(accountBlock)
+          )}
+          {anyBilling && (
+            <Text size="footnote" dimColor>
+              用完 colab stop，再 colab sessions 确认{isMulti ? '（号 2 起命令前加 HOME=…）' : ''}
+            </Text>
           )}
         </Box>
       </Box>

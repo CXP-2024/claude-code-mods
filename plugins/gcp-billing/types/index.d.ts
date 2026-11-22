@@ -42,10 +42,19 @@ export type Storage = {
   error: string | null
 }
 
-export type Colab = {
+// One Colab account = one WSL home folder holding that account's login.
+export type ColabAccount = {
+  label: string
+  home: string
+  isMain: boolean
   balance: number | null
   ratePerHour: number | null
   active: number | null
+  error: string | null
+}
+
+export type Colab = {
+  accounts: ColabAccount[]
   checkedAt: number
   error: string | null
 }
