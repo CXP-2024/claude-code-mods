@@ -100,11 +100,14 @@ const USD_PER_CU = 49.99 / 600
 // 多个号：CLI 把登录存在主目录里（~/.local/share/python_keyring），一个主目录只能登一个号。
 // WSL 的 $HOME 是号 1；$HOME/colab-acct2、colab-acct3… 各放一个号，
 // 登录方法：HOME=$HOME/colab-acct2 colab usage。目录里放一个 .colab-label 文件可改显示名。
+// 只授权部分权限的号：目录里放 .colab-scopes（如只写 colaboratory），并用同目录的 colab-scoped 启动器登录；
+// 原版 colab 刷新登录时会要全部权限而失败，所以这样的号也用 colab-scoped 查。
 // 一次 WSL 调用依次查完所有号。脚本里不用双引号，免得 Windows 转参数时出错（路径没有空格）。
 const COLAB_SCRIPT =
   'for h in $HOME $HOME/colab-acct*/; do [ -d $h ] || continue; h=${h%/}; echo @@ACCOUNT $h; ' +
   '[ -f $h/.colab-label ] && echo @@LABEL $(head -n1 $h/.colab-label | cut -c1-40); ' +
-  `HOME=$h ${COLAB_CLI} usage </dev/null 2>&1; done`
+  `c=${COLAB_CLI}; [ -f $h/.colab-scopes ] && [ -x $c-scoped ] && c=$c-scoped; ` +
+  'HOME=$h $c usage </dev/null 2>&1; done'
 
 type AccountReading = Omit<ColabAccount, 'label' | 'home' | 'isMain'>
 

@@ -18,7 +18,7 @@
 
 Colab 部分另需：WSL 里装好官方 Colab CLI 并登录过一次，路径为 `/root/envs/colab-cli/bin/colab`（例如 `python3 -m venv /root/envs/colab-cli && /root/envs/colab-cli/bin/pip install google-colab-cli keyrings.alt`，然后运行一次 `colab usage` 按提示登录）。路径不同可改 `register.tsx` 里的 `COLAB_CLI`。没装时面板的 Colab 部分只显示错误，GCP 部分照常工作。
 
-多个 Colab 号：CLI 一个主目录只存一个号的登录，再登录会覆盖。第二个号放在 WSL 的 `~/colab-acct2`（第三个 `~/colab-acct3`，依此类推），登录方法是 `mkdir -p ~/colab-acct2 && HOME=~/colab-acct2 /root/envs/colab-cli/bin/colab usage`，用了 `keyrings.alt` 的话把 `~/.config/python_keyring/keyringrc.cfg` 也复制一份到 `~/colab-acct2/.config/python_keyring/`。面板会自动找到这些目录，默认显示为“号 1”“号 2”；想改名就在该目录里放一个 `.colab-label` 文件，第一行写名字（号 1 的放在 `~/.colab-label`）。注意 Colab FAQ 把“用多个账号绕过访问或资源用量限制”列为禁止行为。
+多个 Colab 号：CLI 一个主目录只存一个号的登录，再登录会覆盖。第二个号放在 WSL 的 `~/colab-acct2`（第三个 `~/colab-acct3`，依此类推），登录方法是 `mkdir -p ~/colab-acct2 && HOME=~/colab-acct2 /root/envs/colab-cli/bin/colab usage`，用了 `keyrings.alt` 的话把 `~/.config/python_keyring/keyringrc.cfg` 也复制一份到 `~/colab-acct2/.config/python_keyring/`。面板会自动找到这些目录，默认显示为“号 1”“号 2”；想改名就在该目录里放一个 `.colab-label` 文件，第一行写名字（号 1 的放在 `~/.colab-label`）。某个号只想授权部分权限（例如只给 Colab、openid 和邮箱地址，不给 GCP 和 Drive；只给 Colab 一项时后端会回 401，给邮箱时必须同时写 openid）时，在它的目录里放一个 `.colab-scopes` 文件写上要的权限，并装一个能读这个文件的启动器 `colab-scoped`（放在 `COLAB_CLI` 旁边）；面板查这个号时会自动改用它。注意 Colab FAQ 把“用多个账号绕过访问或资源用量限制”列为禁止行为。
 
 单价表在 `plugins/gcp-billing/hooks/register.tsx` 的 `PRICES` 里，是 2026-11-09 查到的几种 G4 / G2 机型价格，不在表里的机型显示“单价未知”。估算只含机器和磁盘，不含流量，以实际账单为准。
 
