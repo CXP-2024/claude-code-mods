@@ -163,6 +163,8 @@ const USD_PER_CU = 49.99 / 600
 // 多个号：CLI 把登录存在主目录里（~/.local/share/python_keyring），一个主目录只能登一个号。
 // WSL 的 $HOME 是号 1；$HOME/colab-acct2、colab-acct3… 各放一个号，
 // 登录方法：HOME=$HOME/colab-acct2 colab usage。目录里放一个 .colab-label 文件可改显示名。
+// colab-acct1 不算：号 1 就是 $HOME。别的脚本把号 1 错写成 colab-acct1 时，CLI 会建一个没有登录的空目录
+// （2026-12-10 遇到过），不跳过的话面板会多出第二个“号 1”并报登录失效。
 // 只授权部分权限的号：目录里放 .colab-scopes（如只写 colaboratory），并用同目录的 colab-scoped 启动器登录；
 // 原版 colab 刷新登录时会要全部权限而失败，所以这样的号也用 colab-scoped 查。
 // 一次 WSL 调用查完所有号。脚本里不用双引号，免得 Windows 转参数时出错（路径没有空格）。
@@ -180,7 +182,7 @@ const COLAB_SCRIPT =
   `timeout 3 bash -c 'exec 3<>/dev/tcp/$0/${COLAB_HOST_PROXY_PORT}' $gw 2>/dev/null && ` +
   `export HTTPS_PROXY=http://$gw:${COLAB_HOST_PROXY_PORT} && echo @@PROXY; }; ` +
   'd=$(mktemp -d); n=0; ' +
-  'for h in $HOME $HOME/colab-acct*/; do [ -d $h ] || continue; h=${h%/}; n=$((n+1)); ' +
+  'for h in $HOME $HOME/colab-acct*/; do [ -d $h ] || continue; h=${h%/}; [ $h = $HOME/colab-acct1 ] && continue; n=$((n+1)); ' +
   '{ echo @@ACCOUNT $h; [ -f $h/.colab-label ] && echo @@LABEL $(head -n1 $h/.colab-label | cut -c1-40); ' +
   `c=${COLAB_CLI}; [ -f $h/.colab-scopes ] && [ -x $c-scoped ] && c=$c-scoped && echo @@SCOPED; ` +
   `HOME=$h timeout -k 5 ${COLAB_ACCOUNT_TIMEOUT_S} $c usage </dev/null 2>&1; s=$?; ` +
