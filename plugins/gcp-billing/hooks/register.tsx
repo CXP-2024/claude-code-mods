@@ -39,6 +39,10 @@ const PRICES: Record<string, number> = {
   'g4-standard-12|us-central1|spot': 0.47,
   'g4-standard-6|us-central1|spot': 0.23,
   'g2-standard-8|us-central1|spot': 0.51,
+  // e2-standard-2 = 2 核 + 8 GB 内存，按需价，2026-12-13 查 Billing Catalog。
+  // 外网 IP 另收 0.005/时，这里不算。
+  'e2-standard-2|us-east4|std': 0.0755,
+  'e2-standard-2|europe-west4|std': 0.0738,
 }
 // 磁盘按 GiB·月计，约 0.08 USD，折成每小时。
 const DISK_PER_GB_MONTH = 0.08
@@ -526,7 +530,7 @@ type AuditEntry = {
     methodName: string
     resourceName: string
     status?: { code?: number }
-    request?: { machineType?: string }
+    request?: { machineType?: string; scheduling?: { provisioningModel?: string; preemptible?: boolean } }
   }
 }
 
@@ -543,7 +547,7 @@ async function readAudit($: EngineInterface, days: number, config: string): Prom
       '--limit=5000',
       '--quiet',
       `--configuration=${config}`,
-      '--format=json(timestamp,protoPayload.methodName,protoPayload.resourceName,resource.labels.zone,operation.first,operation.last,protoPayload.status.code,protoPayload.request.machineType)',
+      '--format=json(timestamp,protoPayload.methodName,protoPayload.resourceName,resource.labels.zone,operation.first,operation.last,protoPayload.status.code,protoPayload.request.machineType,protoPayload.request.scheduling)',
     ],
     { timeoutMs: 120_000 },
   )
@@ -553,7 +557,8 @@ async function readAudit($: EngineInterface, days: number, config: string): Prom
   return JSON.parse(res.stdout || '[]') as AuditEntry[]
 }
 
-type VmLife = { machine: string; zone: string; ups: [number, number][]; lives: [number, number][] }
+// spot：按 Spot 价还是按需价算。日志和当前状态都看不出来时按 Spot（0.11.3 以前全按 Spot）。
+type VmLife = { machine: string; zone: string; spot: boolean; ups: [number, number][]; lives: [number, number][] }
 
 // 把审计日志还原成每台虚拟机的“运行区间”和“存在区间”。
 function reconstruct(entries: AuditEntry[], snap: Snapshot | null, now: number): Map<string, VmLife> {
@@ -561,7 +566,7 @@ function reconstruct(entries: AuditEntry[], snap: Snapshot | null, now: number):
   const get = (name: string) => {
     let v = vms.get(name)
     if (!v) {
-      v = { machine: '', zone: '', ups: [], lives: [] }
+      v = { machine: '', zone: '', spot: true, ups: [], lives: [] }
       vms.set(name, v)
     }
     return v
@@ -578,6 +583,8 @@ function reconstruct(entries: AuditEntry[], snap: Snapshot | null, now: number):
     if (method === 'insert' && op.first && p.request?.machineType) {
       v.machine = lastPart(p.request.machineType)
       v.zone = e.resource?.labels?.zone ?? ''
+      const sch = p.request.scheduling
+      if (sch !== undefined) v.spot = sch.provisioningModel === 'SPOT' || sch.preemptible === true
     }
     if ((p.status?.code ?? 0) !== 0) continue // 缺货等失败操作不计费
     const o = open.get(name) ?? { up: null, born: null }
@@ -604,6 +611,7 @@ function reconstruct(entries: AuditEntry[], snap: Snapshot | null, now: number):
       v.machine = vm.machine
       v.zone = vm.zone
     }
+    v.spot = vm.isSpot
     const o = open.get(vm.name) ?? { up: null, born: null }
     if (vm.status === 'RUNNING') v.ups.push([o.up ?? vm.startedAt ?? now, now])
     v.lives.push([o.born ?? 0, now])
@@ -619,7 +627,7 @@ function spendBetween(vms: Map<string, VmLife>, storage: Storage | null, from: n
   let diskUsd = 0
   let vmHours = 0
   for (const v of vms.values()) {
-    const r = PRICES[`${v.machine}|${regionOf(v.zone)}|spot`] ?? 0
+    const r = PRICES[`${v.machine}|${regionOf(v.zone)}|${v.spot ? 'spot' : 'std'}`] ?? 0
     for (const u of v.ups) {
       const hrs = overlapHours(u, from, to)
       vmHours += hrs
